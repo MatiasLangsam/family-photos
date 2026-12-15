@@ -19,7 +19,17 @@ Windows may show a blue "Windows protected your PC" box because the app is not s
 - Slideshow
 - Import from a folder, USB drive, camera card, or an unzipped Google Photos export, skipping photos already in the library
 
-Later phases add face recognition and search, map and memories, editing and a locked folder, then collages and sharing.
+## Smart search (Phase 2)
+
+Open **People** and choose **Turn on**. The app downloads its models once (about 900 MB) and then looks through the library in the background. After that:
+
+- **People** groups photos by face. Name a person, merge two groups, or take a wrong photo out.
+- **Pets** gathers photos with dogs and cats.
+- The **search box** finds photos by what is in them ("beach", "birthday cake"), by a person's name, and by words written in the photo (signs, documents).
+
+All of this runs on the laptop. Photos are never sent anywhere. The face models (InsightFace) are free for personal, non-commercial use only.
+
+Later phases add map and memories, editing and a locked folder, then collages and sharing.
 
 ## How it is built
 

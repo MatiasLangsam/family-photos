@@ -25,3 +25,6 @@ dist-ssr
 
 # Build output
 target/
+
+# Fetched by the Windows build, not kept in the repository
+src-tauri/resources/*.dll

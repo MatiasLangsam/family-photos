@@ -18,7 +18,8 @@ pub const THUMB_SIZE: u32 = 512;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Progress {
-    /// "looking", "reading", "thumbnails", "copying" or "done".
+    /// "looking", "reading", "thumbnails", "copying", "downloading", "starting",
+    /// "analyzing", "grouping" or "done".
     pub phase: &'static str,
     pub done: usize,
     pub total: usize,
@@ -222,7 +223,7 @@ pub fn scan(lib: &Library, cancel: &AtomicBool, on: &(dyn Fn(Progress) + Sync)) 
                         tx.execute(
                             "UPDATE media SET kind=?1, taken_at=?2, date_source=?3, width=?4, height=?5,
                                     size=?6, mtime=?7, hash=NULL, lat=?8, lon=?9, camera=?10,
-                                    thumb=0, missing=0, duration_ms=NULL
+                                    thumb=0, missing=0, duration_ms=NULL, ai=0
                              WHERE id=?11",
                             params![
                                 meta.kind.as_str(), meta.taken_at, meta.date_source.as_str(),

@@ -58,15 +58,26 @@ export function createMock() {
     else if (view.view === "favorites") out = rows.filter((r) => live(r) && r.f);
     else if (view.view === "archive") out = rows.filter((r) => live(r) && r.archived);
     else if (view.view === "trash") out = rows.filter((r) => !live(r)).sort((a, b) => b.trashedAt! - a.trashedAt!);
+    else if (view.view === "person") out = rows.filter((r) => live(r) && r.k === 0 && r.id % (view.id + 3) === 0);
+    else if (view.view === "tag") out = rows.filter((r) => live(r) && r.id % (view.tag === "dog" ? 31 : 53) === 0);
     else out = rows.filter((r) => live(r) && r.albums.has(view.id));
     return out.map((r) => ({ id: r.id, t: r.t, k: r.k, th: r.th, f: r.f, d: r.d, tr: r.trashedAt ? now - r.trashedAt : null }));
   }
 
-  function fakeJob(job: "scan" | "import") {
+  const persons = [
+    { id: 1, name: "Sarah" as string | null, hidden: false },
+    { id: 2, name: "David", hidden: false },
+    { id: 3, name: null, hidden: false },
+    { id: 4, name: null, hidden: false },
+    { id: 5, name: null, hidden: false },
+  ];
+  let smartOn = new URLSearchParams(location.search).get("smart") !== "off";
+
+  function fakeJob(job: "scan" | "import" | "smart") {
     let done = 0;
     const timer = setInterval(() => {
       done += 40;
-      emit("job-progress", { job, phase: job === "scan" ? "thumbnails" : "copying", done, total: 400 });
+      emit("job-progress", { job, phase: job === "scan" ? "thumbnails" : job === "smart" ? (done < 200 ? "downloading" : "analyzing") : "copying", done, total: 400 });
       if (done >= 400) {
         clearInterval(timer);
         emit("job-finished", {
@@ -74,6 +85,7 @@ export function createMock() {
           error: null,
           scan: { found: total, added: 0, updated: 0, missing: 0, thumbnails: 0, thumbnail_failures: 0, unavailable_folders: [], cancelled: false },
           import: job === "import" ? { found: 412, copied: 380, duplicates: 32, failed: [], cancelled: false } : null,
+          analyze: job === "smart" ? { analyzed: 400, faces: 520, failed: 0, cancelled: false } : null,
         });
       }
     }, 250);
@@ -178,6 +190,44 @@ export function createMock() {
       case "remove_folder":
         folders.splice(folders.findIndex((f) => f.id === a.id), 1);
         return;
+      case "smart_status":
+        return { models_ready: smartOn, download_bytes: 906_588_605, pending: smartOn ? 0 : total, analyzed: smartOn ? total : 0, people: persons.length, enabled: smartOn, engine_present: true };
+      case "start_smart":
+        smartOn = true;
+        fakeJob("smart");
+        return;
+      case "people":
+        return (smartOn ? persons : [])
+          .filter((p) => a.includeHidden || !p.hidden)
+          .map((p) => {
+            const mine = rows.filter((r) => live(r) && r.k === 0 && r.id % (p.id + 3) === 0);
+            return { ...p, count: mine.length, cover_media: mine[0]?.id ?? null, cover_thumb: 1, cover_box: [0.56, 0.16, 0.22, 0.22], cover_size: [320, 320] };
+          });
+      case "rename_person": {
+        const me = persons.find((p) => p.id === a.id)!;
+        const twin = persons.find((p) => p.id !== a.id && p.name?.toLowerCase() === (a.name as string).toLowerCase());
+        if (twin) {
+          persons.splice(persons.indexOf(me), 1);
+          return twin.id;
+        }
+        me.name = (a.name as string) || null;
+        return me.id;
+      }
+      case "merge_people":
+        persons.splice(persons.findIndex((p) => p.id === a.from), 1);
+        return;
+      case "set_person_hidden":
+        persons.find((p) => p.id === a.id)!.hidden = a.hidden as boolean;
+        return;
+      case "remove_from_person":
+        return ids.length;
+      case "media_extras":
+        return { faces: (a.id as number) % 2 ? [{ id: 1, person_id: 1, name: "Sarah", rect: [0.2, 0.2, 0.2, 0.2] }, { id: 2, person_id: 3, name: null, rect: [0.6, 0.2, 0.2, 0.2] }] : [], text: (a.id as number) % 3 === 0 ? "Happy Birthday\nGrandma" : null };
+      case "search": {
+        const q = (a.query as string).toLowerCase();
+        const items = q.includes("nothing") ? [] : list({ view: "timeline" }).filter((m) => m.id % 11 === q.length % 11).slice(0, 60);
+        return { items, people: q.includes("sarah") ? ["Sarah"] : [], text_matches: 2, by_content: smartOn };
+      }
       case "start_scan":
         fakeJob("scan");
         return;

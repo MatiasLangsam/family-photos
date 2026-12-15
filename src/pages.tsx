@@ -79,6 +79,14 @@ export function jobText(job: JobProgress): string {
       return `Making previews…${of}`;
     case "copying":
       return `Copying…${of}`;
+    case "downloading":
+      return `Downloading… ${job.done.toLocaleString()} of ${job.total.toLocaleString()} MB`;
+    case "starting":
+      return "Starting the recognition engine…";
+    case "analyzing":
+      return `Looking at photos…${of}`;
+    case "grouping":
+      return "Grouping faces…";
     default:
       return "Finishing…";
   }

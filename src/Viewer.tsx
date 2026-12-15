@@ -1,6 +1,6 @@
 // One photo or video, full size, with arrows to move to the next.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Album, Media, MediaDetail } from "./api";
+import type { Album, Media, MediaDetail, MediaExtras } from "./api";
 import { api, fileUrl, thumbUrl } from "./api";
 import { duration, fileSize, fullDate } from "./format";
 import { Icon } from "./icons";
@@ -32,6 +32,7 @@ export function Viewer(props: Props) {
   const item = items[index];
   const [detail, setDetail] = useState<MediaDetail | null>(null);
   const [failed, setFailed] = useState(false);
+  const [extras, setExtras] = useState<MediaExtras | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 });
@@ -40,6 +41,7 @@ export function Viewer(props: Props) {
 
   useEffect(() => {
     setDetail(null);
+    setExtras(null);
     setFailed(false);
     setLoaded(false);
     setZoom({ scale: 1, x: 0, y: 0 });
@@ -49,6 +51,10 @@ export function Viewer(props: Props) {
       .getMedia(id)
       .then((d) => current && setDetail(d))
       .catch(() => current && setFailed(true));
+    api
+      .mediaExtras(id)
+      .then((x) => current && setExtras(x))
+      .catch(() => {});
     return () => {
       current = false;
     };
@@ -217,6 +223,21 @@ export function Viewer(props: Props) {
                       {detail.lat.toFixed(5)}, {detail.lon.toFixed(5)}
                       <small>The map comes in a later phase.</small>
                     </dd>
+                  </>
+                )}
+                {extras && extras.faces.length > 0 && (
+                  <>
+                    <dt>People</dt>
+                    <dd>
+                      {[...new Set(extras.faces.map((f) => f.name).filter(Boolean))].join(", ") || "Nobody named yet"}
+                      {extras.faces.some((f) => !f.name) && extras.faces.some((f) => f.name) && <small>and {extras.faces.filter((f) => !f.name).length} without a name</small>}
+                    </dd>
+                  </>
+                )}
+                {extras?.text && (
+                  <>
+                    <dt>Words in this photo</dt>
+                    <dd className="found-text">{extras.text}</dd>
                   </>
                 )}
                 {inAlbums.length > 0 && (

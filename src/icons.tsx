@@ -46,5 +46,11 @@ export const Icon = {
   Shuffle: (p: Props) => <Svg {...p}><path d="M3.5 7h3.2c5 0 5.6 10 10.6 10H20M3.5 17h3.2c1.6 0 2.7-1 3.6-2.4M20 7h-2.7c-1.6 0-2.7 1-3.6 2.4M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5" /></Svg>,
   Open: (p: Props) => <Svg {...p}><path d="M13.5 4.5h6v6M19.5 4.5l-8.5 8.5M10 6H6.5a2 2 0 0 0-2 2v9.5a2 2 0 0 0 2 2H16a2 2 0 0 0 2-2V14" /></Svg>,
   Edit: (p: Props) => <Svg {...p}><path d="M4.5 19.5l3.8-.8L19 8l-3-3L5.3 15.7zM14 7l3 3" /></Svg>,
+  Person: (p: Props) => <Svg {...p}><circle cx="12" cy="8.5" r="3.6" /><path d="M4.5 19.5c1-3.6 4-5.3 7.5-5.3s6.5 1.7 7.5 5.3" /></Svg>,
+  People: (p: Props) => <Svg {...p}><circle cx="9" cy="8.5" r="3.2" /><path d="M2.8 19c.8-3.2 3.3-4.8 6.2-4.8s5.4 1.6 6.2 4.8M15.5 5.6a3.2 3.2 0 0 1 0 5.8M17.5 14.6c1.9.5 3.2 1.9 3.8 4.4" /></Svg>,
+  Search: (p: Props) => <Svg {...p}><circle cx="10.5" cy="10.5" r="6" /><path d="M15 15l5 5" /></Svg>,
+  Sparkle: (p: Props) => <Svg {...p}><path d="M11 3.5l1.8 5.2 5.2 1.8-5.2 1.8L11 17.5l-1.8-5.2L4 10.5l5.2-1.8zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" /></Svg>,
+  Hide: (p: Props) => <Svg {...p}><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM4 4l16 16" /><circle cx="12" cy="12" r="2.6" /></Svg>,
+  Merge: (p: Props) => <Svg {...p}><path d="M5 4.5v3c0 3 7 3.5 7 7.5v4.5M19 4.5v3c0 3-7 3.5-7 7.5M9.5 17l2.5 2.5 2.5-2.5" /></Svg>,
   Remove: (p: Props) => <Svg {...p}><circle cx="12" cy="12" r="8.5" /><path d="M8 12h8" /></Svg>,
 };

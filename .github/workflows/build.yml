@@ -34,9 +34,29 @@ jobs:
       - name: Install screen dependencies
         run: npm ci
 
-      - name: Test the engine (scan, catalog, import)
+      - name: Test the engine
         working-directory: src-tauri
         run: cargo test -p photos-core
+
+      # The engine that runs the face and search models. It ships inside the
+      # installer, so the laptop never has to fetch it.
+      - name: Fetch the model engine (ONNX Runtime)
+        shell: pwsh
+        run: |
+          python -m pip download onnxruntime==1.31.0 --no-deps --only-binary=:all: --platform win_amd64 --python-version 3.13 -d ort-wheel
+          $wheel = Get-ChildItem ort-wheel -Filter *.whl | Select-Object -First 1
+          $hash = (Get-FileHash $wheel.FullName -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "73e0165d58ece068c2a8a1c477c90b38e5a8adbbd399fdfdfd4bd79cbc28ff8d") { throw "Unexpected ONNX Runtime download: $hash" }
+          Copy-Item $wheel.FullName ort.zip
+          Expand-Archive ort.zip -DestinationPath ort-unpacked
+          Copy-Item ort-unpacked/onnxruntime/capi/onnxruntime.dll src-tauri/resources/
+          Copy-Item ort-unpacked/onnxruntime/capi/onnxruntime_providers_shared.dll src-tauri/resources/
+          # Microsoft's C++ runtime files that the engine needs, for laptops that lack them.
+          foreach ($name in "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            $file = Join-Path $env:SystemRoot "System32\$name"
+            if (Test-Path $file) { Copy-Item $file src-tauri/resources/ }
+          }
+          Get-ChildItem src-tauri/resources
 
       - name: Build the installer and publish it
         uses: tauri-apps/tauri-action@v0

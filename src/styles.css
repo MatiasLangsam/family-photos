@@ -204,3 +204,21 @@ details summary { cursor: pointer; color: var(--accent); }
 .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 50; background: #232832; color: #fff; padding: 12px 18px; border-radius: 10px; box-shadow: var(--shadow); display: flex; gap: 18px; align-items: center; max-width: min(640px, 90vw); animation: rise 0.2s ease; }
 .toast .link { color: #8ab4ff; align-self: center; }
 @keyframes rise { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+/* ---- people and search ---- */
+.face { display: inline-block; border-radius: 50%; background-color: var(--tile); background-repeat: no-repeat; flex: none; }
+.face.empty { display: inline-grid; place-items: center; color: var(--muted); }
+.people-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 10px; }
+.person-card { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 4px; border-radius: 14px; text-align: center; }
+.person-card:hover { background: var(--panel); }
+.person-card strong { margin-top: 8px; font-size: 14.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-card strong.muted { font-weight: 400; color: var(--accent); }
+.person-card small { color: var(--muted); }
+.person-card.hidden-person { opacity: 0.5; }
+.section-title { font-size: 16px; margin: 30px 0 14px; }
+.note { color: var(--muted); margin: 4px 0 18px; line-height: 1.5; }
+.search { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 22px; padding: 0 14px; height: 38px; width: clamp(180px, 30vw, 360px); color: var(--muted); flex: 0 1 auto; }
+.search:focus-within { border-color: var(--accent); }
+.search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; color: var(--text); user-select: text; -webkit-user-select: text; }
+.topbar h1.muted { font-weight: 400; }
+.found-text { white-space: pre-wrap; max-height: 180px; overflow-y: auto; font-size: 13px; }

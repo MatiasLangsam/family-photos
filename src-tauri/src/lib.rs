@@ -2,7 +2,9 @@
 //! to `photos-core` and reports progress back. All the real work is in core.
 
 use photos_core::import::ImportSummary;
+use photos_core::ai::clip::ClipText;
 use photos_core::scan::{Progress, ScanSummary};
+use photos_core::smart::{AnalyzeSummary, FaceInPhoto, Person, SearchResults, SmartStatus};
 use photos_core::{Album, Counts, Folder, Library, MediaDetail, MediaLite, View};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,12 @@ struct AppState {
     /// True while a scan or import is running. Only one runs at a time.
     busy: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    /// Where the downloaded model files live.
+    models_dir: PathBuf,
+    /// The ONNX Runtime library that runs the models.
+    runtime_lib: PathBuf,
+    /// The model that understands typed search words. Loaded on first search.
+    words: Arc<Mutex<Option<ClipText>>>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -46,6 +54,7 @@ struct JobFinished {
     error: Option<String>,
     scan: Option<ScanSummary>,
     import: Option<ImportSummary>,
+    analyze: Option<AnalyzeSummary>,
 }
 
 /// Lets the window load files from this folder (photos, videos, thumbnails).
@@ -86,6 +95,7 @@ where
                     error: Some("Something went wrong. Your photos were not touched.".into()),
                     scan: None,
                     import: None,
+                    analyze: None,
                 });
             busy.store(false, Ordering::SeqCst);
             let _ = app.emit("job-finished", finished);
@@ -97,8 +107,8 @@ where
 fn scan_job(lib: &Library, cancel: &AtomicBool, app: &AppHandle) -> JobFinished {
     let result = photos_core::scan::scan(lib, cancel, &progress_sender(app.clone(), "scan"));
     match result {
-        Ok(summary) => JobFinished { job: "scan", error: None, scan: Some(summary), import: None },
-        Err(e) => JobFinished { job: "scan", error: Some(text(e)), scan: None, import: None },
+        Ok(summary) => JobFinished { job: "scan", error: None, scan: Some(summary), import: None, analyze: None },
+        Err(e) => JobFinished { job: "scan", error: Some(text(e)), scan: None, import: None, analyze: None },
     }
 }
 
@@ -136,7 +146,7 @@ fn start_scan(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
 fn start_import(app: AppHandle, state: State<AppState>, source: String, dest: String) -> CmdResult<()> {
     let (source, dest) = (PathBuf::from(source), PathBuf::from(dest));
     start_job(app, &state, "import", move |lib, cancel, app| {
-        let failed = |e: String| JobFinished { job: "import", error: Some(e), scan: None, import: None };
+        let failed = |e: String| JobFinished { job: "import", error: Some(e), scan: None, import: None, analyze: None };
         let summary = match photos_core::import::import(lib, &source, &dest, cancel, &progress_sender(app.clone(), "import")) {
             Ok(summary) => summary,
             Err(e) => return failed(text(e)),
@@ -154,8 +164,8 @@ fn start_import(app: AppHandle, state: State<AppState>, source: String, dest: St
         }
         let scan = photos_core::scan::scan(lib, cancel, &progress_sender(app.clone(), "import"));
         match scan {
-            Ok(scan) => JobFinished { job: "import", error: None, scan: Some(scan), import: Some(summary) },
-            Err(e) => JobFinished { job: "import", error: Some(text(e)), scan: None, import: Some(summary) },
+            Ok(scan) => JobFinished { job: "import", error: None, scan: Some(scan), import: Some(summary), analyze: None },
+            Err(e) => JobFinished { job: "import", error: Some(text(e)), scan: None, import: Some(summary), analyze: None },
         }
     })
 }
@@ -268,6 +278,143 @@ fn open_with_default_app(state: State<AppState>, id: i64) -> CmdResult<()> {
     tauri_plugin_opener::open_path(&media.path, None::<&str>).map_err(text)
 }
 
+
+// ---- smart features: people, search ------------------------------------------
+
+#[derive(Serialize)]
+struct SmartOverview {
+    #[serde(flatten)]
+    status: SmartStatus,
+    /// The person has switched the smart features on.
+    enabled: bool,
+    /// The AI engine file shipped with the app is present.
+    engine_present: bool,
+}
+
+#[tauri::command]
+fn smart_status(state: State<AppState>) -> CmdResult<SmartOverview> {
+    Ok(SmartOverview {
+        status: photos_core::smart::status(&state.lib, &state.models_dir).map_err(text)?,
+        enabled: state.lib.get_setting("smart_on").map_err(text)?.as_deref() == Some("1"),
+        engine_present: state.runtime_lib.is_file(),
+    })
+}
+
+/// Downloads the models if needed, then looks at every photo not yet analysed.
+#[tauri::command]
+fn start_smart(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
+    let models_dir = state.models_dir.clone();
+    let runtime_lib = state.runtime_lib.clone();
+    if !runtime_lib.is_file() {
+        return Err("The AI engine file is missing from this installation. Install the app again.".into());
+    }
+    start_job(app, &state, "smart", move |lib, cancel, app| {
+        let failed = |e: String| JobFinished { job: "smart", error: Some(e), scan: None, import: None, analyze: None };
+        if !photos_core::ai::models::models_ready(&models_dir) {
+            let send = progress_sender(app.clone(), "smart");
+            let report = |done: u64, total: u64| {
+                send(Progress { phase: "downloading", done: (done >> 20) as usize, total: (total >> 20) as usize })
+            };
+            if let Err(e) = photos_core::ai::models::download_models(&models_dir, cancel, &report) {
+                if cancel.load(Ordering::SeqCst) {
+                    return JobFinished {
+                        job: "smart",
+                        error: None,
+                        scan: None,
+                        import: None,
+                        analyze: Some(AnalyzeSummary { cancelled: true, ..Default::default() }),
+                    };
+                }
+                return failed(format!("The download did not finish: {e:#}"));
+            }
+        }
+        if let Err(e) = lib.set_setting("smart_on", "1") {
+            return failed(text(e));
+        }
+        match photos_core::smart::analyze(lib, &runtime_lib, &models_dir, cancel, &progress_sender(app.clone(), "smart")) {
+            Ok(summary) => JobFinished { job: "smart", error: None, scan: None, import: None, analyze: Some(summary) },
+            Err(e) => failed(format!("{e:#}")),
+        }
+    })
+}
+
+#[tauri::command]
+fn people(state: State<AppState>, include_hidden: bool) -> CmdResult<Vec<Person>> {
+    photos_core::smart::people(&state.lib, include_hidden).map_err(text)
+}
+
+#[tauri::command]
+fn rename_person(state: State<AppState>, id: i64, name: String) -> CmdResult<i64> {
+    photos_core::smart::rename_person(&state.lib, id, &name).map_err(text)
+}
+
+#[tauri::command]
+fn merge_people(state: State<AppState>, from: i64, into: i64) -> CmdResult<()> {
+    photos_core::smart::merge_people(&state.lib, from, into).map_err(text)
+}
+
+#[tauri::command]
+fn set_person_hidden(state: State<AppState>, id: i64, hidden: bool) -> CmdResult<()> {
+    photos_core::smart::set_person_hidden(&state.lib, id, hidden).map_err(text)
+}
+
+#[tauri::command]
+fn remove_from_person(state: State<AppState>, person: i64, ids: Vec<i64>) -> CmdResult<usize> {
+    photos_core::smart::remove_from_person(&state.lib, person, &ids).map_err(text)
+}
+
+#[derive(Serialize)]
+struct MediaExtras {
+    faces: Vec<FaceInPhoto>,
+    text: Option<String>,
+}
+
+#[tauri::command]
+fn media_extras(state: State<AppState>, id: i64) -> CmdResult<MediaExtras> {
+    Ok(MediaExtras {
+        faces: photos_core::smart::faces_in(&state.lib, id).map_err(text)?,
+        text: photos_core::smart::text_in(&state.lib, id).map_err(text)?,
+    })
+}
+
+#[tauri::command(async)]
+fn search(state: State<AppState>, query: String) -> CmdResult<SearchResults> {
+    let ready = state.runtime_lib.is_file() && photos_core::ai::models::models_ready(&state.models_dir);
+    if !ready {
+        return photos_core::smart::search(&state.lib, &query, None).map_err(text);
+    }
+    let mut words = state.words.lock().unwrap_or_else(|e| e.into_inner());
+    if words.is_none() {
+        let env = photos_core::ai::runtime(&state.runtime_lib).map_err(text)?;
+        *words = Some(ClipText::load(env, &state.models_dir, photos_core::ai::default_threads()).map_err(text)?);
+    }
+    let model = words.as_mut().expect("just loaded");
+    let mut embed = |q: &str| model.embed(q);
+    photos_core::smart::search(&state.lib, &query, Some(&mut embed)).map_err(text)
+}
+
+/// Where the AI engine library is: next to the app's resources when
+/// installed, or wherever FP_ORT_LIB points while developing.
+fn find_runtime(app: &AppHandle) -> PathBuf {
+    if let Ok(path) = std::env::var("FP_ORT_LIB") {
+        return PathBuf::from(path);
+    }
+    let name = if cfg!(windows) { "onnxruntime.dll" } else { "libonnxruntime.so" };
+    let base = app.path().resource_dir().unwrap_or_default();
+    // Let Windows find the helper files that sit next to the engine.
+    if cfg!(windows) {
+        let mut paths = vec![base.join("resources")];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            std::env::set_var("PATH", joined);
+        }
+    }
+    [base.join("resources").join(name), base.join(name)]
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| base.join("resources").join(name))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -284,6 +431,9 @@ pub fn run() {
                 lib: Arc::new(lib),
                 busy: Arc::new(AtomicBool::new(false)),
                 cancel: Arc::new(AtomicBool::new(false)),
+                models_dir: std::env::var("FP_MODELS").map(PathBuf::from).unwrap_or_else(|_| data_dir.join("models")),
+                runtime_lib: find_runtime(app.handle()),
+                words: Arc::new(Mutex::new(None)),
             });
             Ok(())
         })
@@ -310,7 +460,16 @@ pub fn run() {
             get_setting,
             set_setting,
             show_in_folder,
-            open_with_default_app
+            open_with_default_app,
+            smart_status,
+            start_smart,
+            people,
+            rename_person,
+            merge_people,
+            set_person_hidden,
+            remove_from_person,
+            media_extras,
+            search
         ])
         .run(tauri::generate_context!())
         .expect("error while running Family Photos");

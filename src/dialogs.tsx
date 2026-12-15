@@ -1,6 +1,6 @@
 // Small pop-up windows: type a name, confirm something, pick an album.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Album } from "./api";
+import type { Album, Person } from "./api";
 import { thumbUrl } from "./api";
 import { count } from "./format";
 import { Icon } from "./icons";
@@ -144,6 +144,36 @@ export function AlbumPicker(props: {
           </div>
         </>
       )}
+    </Shell>
+  );
+}
+
+export function PersonPicker(props: {
+  title: string;
+  people: Person[];
+  face: (p: Person) => ReactNode;
+  onPick: (p: Person) => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Shell title={props.title} onCancel={props.onCancel}>
+      <div className="album-pick-list">
+        {props.people.length === 0 && <p className="muted">There is nobody else yet.</p>}
+        {props.people.map((p) => (
+          <button key={p.id} className="album-pick" onClick={() => props.onPick(p)}>
+            {props.face(p)}
+            <span>
+              {p.name ?? <span className="muted">No name yet</span>}
+              <small>{count(p.count, "photo")}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="dialog-actions">
+        <button className="btn ghost" onClick={props.onCancel}>
+          Cancel
+        </button>
+      </div>
     </Shell>
   );
 }

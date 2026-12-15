@@ -6,9 +6,11 @@
 //! only ever read. The only writes are to the app's own data folder, and
 //! copies made by import into the folder the user chose.
 
+pub mod ai;
 pub mod import;
 pub mod meta;
 pub mod scan;
+pub mod smart;
 
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
@@ -92,6 +94,8 @@ pub enum View {
     Archive,
     Trash,
     Album { id: i64 },
+    Person { id: i64 },
+    Tag { tag: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -174,6 +178,12 @@ impl Library {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(smart::SMART_SCHEMA)?;
+        // Added in Phase 2: which photos the smart features have looked at.
+        let has_ai: bool = conn.prepare("SELECT 1 FROM pragma_table_info('media') WHERE name = 'ai'")?.exists([])?;
+        if !has_ai {
+            conn.execute_batch("ALTER TABLE media ADD COLUMN ai INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Library { conn: Mutex::new(conn), data_dir: data_dir.to_path_buf() })
     }
 
@@ -252,6 +262,17 @@ impl Library {
                 format!("m.trashed_at IS NULL AND m.id IN (SELECT media_id FROM album_items WHERE album_id = {id})"),
                 "m.taken_at DESC, m.id DESC",
             ),
+            View::Person { id } => (
+                format!("m.trashed_at IS NULL AND m.id IN (SELECT media_id FROM faces WHERE person_id = {id})"),
+                "m.taken_at DESC, m.id DESC",
+            ),
+            View::Tag { tag } => {
+                let safe: String = tag.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                (
+                    format!("m.trashed_at IS NULL AND m.id IN (SELECT media_id FROM tags WHERE tag = '{safe}')"),
+                    "m.taken_at DESC, m.id DESC",
+                )
+            }
         };
         let sql = format!(
             "SELECT m.id, m.taken_at, m.kind, m.thumb, m.favorite, m.duration_ms, m.trashed_at

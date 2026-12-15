@@ -60,11 +60,38 @@ export type View =
   | { view: "favorites" }
   | { view: "archive" }
   | { view: "trash" }
-  | { view: "album"; id: number };
+  | { view: "album"; id: number }
+  | { view: "person"; id: number }
+  | { view: "tag"; tag: string };
+
+export type Person = {
+  id: number;
+  name: string | null;
+  hidden: boolean;
+  count: number;
+  cover_media: number | null;
+  cover_thumb: number | null;
+  /** Face box inside the cover photo, as fractions: x, y, width, height. */
+  cover_box: [number, number, number, number] | null;
+  cover_size: [number, number] | null;
+};
+export type SmartStatus = {
+  models_ready: boolean;
+  download_bytes: number;
+  pending: number;
+  analyzed: number;
+  people: number;
+  enabled: boolean;
+  engine_present: boolean;
+};
+export type SearchResults = { items: Media[]; people: string[]; text_matches: number; by_content: boolean };
+export type FaceInPhoto = { id: number; person_id: number | null; name: string | null; rect: [number, number, number, number] };
+export type MediaExtras = { faces: FaceInPhoto[]; text: string | null };
+export type AnalyzeSummary = { analyzed: number; faces: number; failed: number; cancelled: boolean };
 
 export type JobProgress = {
-  job: "scan" | "import";
-  phase: "looking" | "reading" | "thumbnails" | "copying" | "done";
+  job: "scan" | "import" | "smart";
+  phase: "looking" | "reading" | "thumbnails" | "copying" | "downloading" | "starting" | "analyzing" | "grouping" | "done";
   done: number;
   total: number;
 };
@@ -86,10 +113,11 @@ export type ImportSummary = {
   cancelled: boolean;
 };
 export type JobFinished = {
-  job: "scan" | "import";
+  job: "scan" | "import" | "smart";
   error: string | null;
   scan: ScanSummary | null;
   import: ImportSummary | null;
+  analyze: AnalyzeSummary | null;
 };
 
 export const TRASH_DAYS = 30;
@@ -164,6 +192,15 @@ export const api = {
   ) => call<void>("save_video_thumb", { id, jpeg, durationMs, width, height }),
   getSetting: (key: string) => call<string | null>("get_setting", { key }),
   setSetting: (key: string, value: string) => call<void>("set_setting", { key, value }),
+  smartStatus: () => call<SmartStatus>("smart_status"),
+  startSmart: () => call<void>("start_smart"),
+  people: (includeHidden: boolean) => call<Person[]>("people", { includeHidden }),
+  renamePerson: (id: number, name: string) => call<number>("rename_person", { id, name }),
+  mergePeople: (from: number, into: number) => call<void>("merge_people", { from, into }),
+  setPersonHidden: (id: number, hidden: boolean) => call<void>("set_person_hidden", { id, hidden }),
+  removeFromPerson: (person: number, ids: number[]) => call<number>("remove_from_person", { person, ids }),
+  mediaExtras: (id: number) => call<MediaExtras>("media_extras", { id }),
+  search: (query: string) => call<SearchResults>("search", { query }),
   showInFolder: (id: number) => call<void>("show_in_folder", { id }),
   openWithDefaultApp: (id: number) => call<void>("open_with_default_app", { id }),
 };

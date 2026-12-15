@@ -10,12 +10,18 @@ blake3 = "1"
 chrono = "0.4"
 filetime = "0.2"
 image = "0.25"
+instant-clip-tokenizer = "0.1.0"
 kamadak-exif = "0.6"
+native-tls = "0.2.18"
+ndarray = "0.17.2"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-20"] }
 rayon = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 walkdir = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"
