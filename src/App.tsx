@@ -1,0 +1,573 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Album, Folder, ImportSummary, JobFinished, JobProgress, Media, Overview, View } from "./api";
+import { api, onJobFinished, onJobProgress, overview as loadOverview, pickFolder, TRASH_DAYS } from "./api";
+import { AlbumPicker, ConfirmDialog, TextDialog } from "./dialogs";
+import { count } from "./format";
+import { Grid } from "./Grid";
+import { Icon } from "./icons";
+import { AlbumsPage, EmptyState, ImportPage, jobText, LibraryPage, Welcome } from "./pages";
+import { Slideshow } from "./Slideshow";
+import { makeVideoThumbs } from "./videoThumbs";
+import { Viewer } from "./Viewer";
+
+type Page =
+  | { name: "timeline" }
+  | { name: "favorites" }
+  | { name: "albums" }
+  | { name: "album"; id: number }
+  | { name: "archive" }
+  | { name: "trash" }
+  | { name: "import" }
+  | { name: "library" };
+
+type Toast = { id: number; text: string; undo?: () => void };
+
+function viewOf(page: Page): View | null {
+  switch (page.name) {
+    case "timeline":
+    case "favorites":
+    case "archive":
+    case "trash":
+      return { view: page.name };
+    case "album":
+      return { view: "album", id: page.id };
+    default:
+      return null;
+  }
+}
+
+const things = (n: number) => count(n, "item");
+
+export default function App() {
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [page, setPage] = useState<Page>({ name: "timeline" });
+  const [items, setItems] = useState<Media[]>([]);
+  const [loadingItems, setLoadingItems] = useState(true);
+  const [albums, setAlbums] = useState<Album[]>([]);
+  const [selection, setSelection] = useState<Set<number>>(new Set());
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [slideshow, setSlideshow] = useState<{ items: Media[]; start: number } | null>(null);
+  const [job, setJob] = useState<JobProgress | null>(null);
+  const [lastImport, setLastImport] = useState<ImportSummary | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [dialog, setDialog] = useState<ReactNode>(null);
+
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const loadCounter = useRef(0);
+  const toastTimer = useRef(0);
+
+  const say = useCallback((text: string, undo?: () => void) => {
+    clearTimeout(toastTimer.current);
+    setToast({ id: Date.now(), text, undo });
+    toastTimer.current = window.setTimeout(() => setToast(null), undo ? 8000 : 4500);
+  }, []);
+  const fail = useCallback((e: unknown) => say(typeof e === "string" ? e : "Something went wrong. Your photos were not touched."), [say]);
+
+  const reloadItems = useCallback(async () => {
+    const view = viewOf(pageRef.current);
+    const ticket = ++loadCounter.current;
+    if (!view) {
+      setItems([]);
+      setLoadingItems(false);
+      return;
+    }
+    try {
+      const list = await api.listMedia(view);
+      if (ticket === loadCounter.current) {
+        setItems(list);
+        setLoadingItems(false);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  }, [fail]);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [o, a] = await Promise.all([loadOverview(), api.albums()]);
+      setOverview(o);
+      setAlbums(a);
+      await reloadItems();
+    } catch (e) {
+      fail(e);
+    }
+  }, [reloadItems, fail]);
+
+  const startScan = useCallback(async () => {
+    try {
+      setJob({ job: "scan", phase: "looking", done: 0, total: 0 });
+      await api.startScan();
+    } catch (e) {
+      setJob(null);
+      fail(e);
+    }
+  }, [fail]);
+
+  // Start-up: load everything, then quietly check the folders for new photos.
+  useEffect(() => {
+    let lastReload = 0;
+    const stops: Promise<() => void>[] = [
+      onJobProgress((p) => {
+        setJob(p);
+        // Let new photos trickle into view while a long scan runs.
+        if (Date.now() - lastReload > 3000) {
+          lastReload = Date.now();
+          reloadItems();
+        }
+      }),
+      onJobFinished((f: JobFinished) => {
+        setJob(null);
+        if (f.import) setLastImport(f.import);
+        if (f.error) say(f.error);
+        else if (f.job === "import" && f.import) say(`Import finished. ${things(f.import.copied)} copied in.`);
+        else if (f.scan?.cancelled) say("Stopped. It will carry on from here next time.");
+        else if (f.scan && f.scan.added > 0) say(`${things(f.scan.added)} added to your library.`);
+        refresh().then(() => makeVideoThumbs(reloadItems));
+      }),
+    ];
+    (async () => {
+      try {
+        const o = await loadOverview();
+        setOverview(o);
+        setAlbums(await api.albums());
+        await reloadItems();
+        if (o.folders.length > 0 && !o.busy) startScan();
+      } catch (e) {
+        fail(e);
+      }
+    })();
+    return () => {
+      stops.forEach((s) => s.then((stop) => stop()));
+    };
+    // Runs once on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const go = useCallback(
+    (next: Page) => {
+      setPage(next);
+      pageRef.current = next;
+      setSelection(new Set());
+      setViewerIndex(null);
+      setItems([]);
+      setLoadingItems(true);
+      reloadItems();
+      loadOverview().then(setOverview).catch(() => {});
+      if (next.name === "albums") api.albums().then(setAlbums).catch(() => {});
+    },
+    [reloadItems],
+  );
+
+  // If the open photo left the list (trashed, archived), show its neighbour.
+  useEffect(() => {
+    if (viewerIndex == null) return;
+    if (items.length === 0) {
+      if (!loadingItems) setViewerIndex(null);
+    } else if (viewerIndex >= items.length) setViewerIndex(items.length - 1);
+  }, [items.length, viewerIndex, loadingItems]);
+
+  // ---- actions -----------------------------------------------------------
+
+  const afterChange = useCallback(async () => {
+    setSelection(new Set());
+    await refresh();
+  }, [refresh]);
+
+  const setFavorite = useCallback(
+    async (ids: number[], on: boolean) => {
+      const set = new Set(ids);
+      setItems((list) => list.map((m) => (set.has(m.id) ? { ...m, f: on } : m)));
+      try {
+        await api.setFavorite(ids, on);
+        if (ids.length > 1) say(on ? `${things(ids.length)} added to favorites.` : `${things(ids.length)} removed from favorites.`);
+        await afterChange();
+      } catch (e) {
+        fail(e);
+      }
+    },
+    [afterChange, fail, say],
+  );
+
+  const setArchived = useCallback(
+    async (ids: number[], on: boolean) => {
+      try {
+        await api.setArchived(ids, on);
+        say(on ? `${things(ids.length)} archived.` : `${things(ids.length)} moved back to the timeline.`, async () => {
+          await api.setArchived(ids, !on);
+          refresh();
+        });
+        await afterChange();
+      } catch (e) {
+        fail(e);
+      }
+    },
+    [afterChange, fail, say, refresh],
+  );
+
+  const setTrashed = useCallback(
+    async (ids: number[], on: boolean) => {
+      try {
+        await api.setTrashed(ids, on);
+        say(on ? `${things(ids.length)} moved to Trash.` : `${things(ids.length)} restored.`, async () => {
+          await api.setTrashed(ids, !on);
+          refresh();
+        });
+        await afterChange();
+      } catch (e) {
+        fail(e);
+      }
+    },
+    [afterChange, fail, say, refresh],
+  );
+
+  const addToAlbum = useCallback(
+    (ids: number[]) => {
+      const finish = async (albumId: number, name: string) => {
+        setDialog(null);
+        try {
+          const added = await api.addToAlbum(albumId, ids);
+          say(added === 0 ? `Already in "${name}".` : `${things(added)} added to "${name}".`);
+          await afterChange();
+        } catch (e) {
+          fail(e);
+        }
+      };
+      setDialog(
+        <AlbumPicker
+          albums={albums}
+          howMany={ids.length}
+          onCancel={() => setDialog(null)}
+          onPick={(album) => finish(album.id, album.name)}
+          onCreate={async (name) => {
+            try {
+              finish(await api.createAlbum(name), name);
+            } catch (e) {
+              fail(e);
+            }
+          }}
+        />,
+      );
+    },
+    [albums, afterChange, fail, say],
+  );
+
+  const newAlbum = () =>
+    setDialog(
+      <TextDialog
+        title="New album"
+        label="Name"
+        confirmLabel="Create"
+        onCancel={() => setDialog(null)}
+        onSubmit={async (name) => {
+          setDialog(null);
+          try {
+            const id = await api.createAlbum(name);
+            setAlbums(await api.albums());
+            go({ name: "album", id });
+          } catch (e) {
+            fail(e);
+          }
+        }}
+      />,
+    );
+
+  const addFolder = async () => {
+    const path = await pickFolder("Choose the folder where your photos are");
+    if (!path) return;
+    try {
+      await api.addFolder(path);
+      setOverview(await loadOverview());
+      await startScan();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const removeFolder = (folder: Folder) =>
+    setDialog(
+      <ConfirmDialog
+        title="Remove this folder from the app?"
+        confirmLabel="Remove from the app"
+        onCancel={() => setDialog(null)}
+        onConfirm={async () => {
+          setDialog(null);
+          try {
+            await api.removeFolder(folder.id);
+            await refresh();
+          } catch (e) {
+            fail(e);
+          }
+        }}
+        body={
+          <>
+            <p className="path">{folder.path}</p>
+            <p>Its photos will no longer show in the app, and they will drop out of your albums and favorites. The files themselves stay on disk, untouched.</p>
+          </>
+        }
+      />,
+    );
+
+  const startImport = async (source: string, dest: string) => {
+    try {
+      setLastImport(null);
+      setJob({ job: "import", phase: "looking", done: 0, total: 0 });
+      await api.startImport(source, dest);
+    } catch (e) {
+      setJob(null);
+      fail(e);
+    }
+  };
+
+  const playSlideshow = (list: Media[], start: number) => {
+    if (list.length === 0) return;
+    setViewerIndex(null);
+    setSlideshow({ items: list, start });
+  };
+
+  // ---- what to show --------------------------------------------------------
+
+  const album = page.name === "album" ? albums.find((a) => a.id === page.id) : undefined;
+  const selectedIds = useMemo(() => items.filter((m) => selection.has(m.id)).map((m) => m.id), [items, selection]);
+  const view = viewOf(page);
+  const noFolders = overview != null && overview.folders.length === 0;
+  const counts = overview?.counts;
+
+  const titles: Record<Page["name"], string> = {
+    timeline: "Photos",
+    favorites: "Favorites",
+    albums: "Albums",
+    album: album?.name ?? "Album",
+    archive: "Archive",
+    trash: "Trash",
+    import: "Import",
+    library: "Library",
+  };
+
+  const nav = (target: Page, label: string, icon: ReactNode, badge?: number) => (
+    <button
+      className={`nav-item${page.name === target.name || (target.name === "albums" && page.name === "album") ? " active" : ""}`}
+      onClick={() => go(target)}
+    >
+      {icon}
+      <span>{label}</span>
+      {badge ? <em>{badge.toLocaleString()}</em> : null}
+    </button>
+  );
+
+  let body: ReactNode;
+  if (!overview) body = null;
+  else if (page.name === "library") body = <LibraryPage overview={overview} job={job} onAddFolder={addFolder} onRemoveFolder={removeFolder} onScan={startScan} />;
+  else if (page.name === "import") body = <ImportPage overview={overview} job={job} lastImport={lastImport} onStart={startImport} />;
+  else if (noFolders) body = <Welcome onAddFolder={addFolder} />;
+  else if (page.name === "albums") body = <AlbumsPage albums={albums} onNew={newAlbum} onOpen={(a) => go({ name: "album", id: a.id })} />;
+  else if (items.length === 0 && !loadingItems) {
+    const empty: Record<string, [ReactNode, string, string]> = {
+      timeline: [<Icon.Photos size={40} />, job ? "Looking for your photos…" : "No photos yet", job ? "They will appear here as they are found." : "Add a folder under Library, or bring photos in with Import."],
+      favorites: [<Icon.Heart size={40} />, "No favorites yet", "Open a photo and press the heart to keep it here."],
+      archive: [<Icon.Archive size={40} />, "Nothing archived", "Archive photos you want to keep but not see in the timeline, like screenshots and receipts."],
+      trash: [<Icon.Trash size={40} />, "Trash is empty", `Photos you move to Trash wait here for ${TRASH_DAYS} days so you can change your mind.`],
+      album: [<Icon.Album size={40} />, "This album is empty", "Go to Photos, select some, and choose Add to album."],
+    };
+    const [icon, title, text] = empty[page.name];
+    body = <EmptyState icon={icon} title={title} text={text} />;
+  } else
+    body = (
+      <Grid
+        key={JSON.stringify(view)}
+        items={items}
+        grouped={page.name !== "trash"}
+        trashView={page.name === "trash"}
+        selection={selection}
+        onOpen={setViewerIndex}
+        onSelectionChange={setSelection}
+      />
+    );
+
+  const showingGrid = view != null && items.length > 0;
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark">
+            <Icon.Photos size={20} />
+          </span>
+          Family Photos
+        </div>
+        {nav({ name: "timeline" }, "Photos", <Icon.Photos />)}
+        {nav({ name: "favorites" }, "Favorites", <Icon.Heart />, counts?.favorites)}
+        {nav({ name: "albums" }, "Albums", <Icon.Album />, albums.length)}
+        <div className="nav-gap" />
+        {nav({ name: "archive" }, "Archive", <Icon.Archive />, counts?.archived)}
+        {nav({ name: "trash" }, "Trash", <Icon.Trash />, counts?.trashed)}
+        <div className="nav-gap" />
+        {nav({ name: "import" }, "Import", <Icon.Import />)}
+        {nav({ name: "library" }, "Library", <Icon.Folder />)}
+        <div className="spacer" />
+        {job && (
+          <div className="job">
+            <span>{jobText(job)}</span>
+            <div className="bar">
+              <div className={job.total ? "" : "unknown"} style={job.total ? { width: `${(job.done / job.total) * 100}%` } : undefined} />
+            </div>
+            <button className="link" onClick={() => api.cancelJob()}>
+              Stop
+            </button>
+          </div>
+        )}
+        {counts && !job && (
+          <div className="sidebar-foot">
+            {count(counts.photos, "photo")} · {count(counts.videos, "video")}
+          </div>
+        )}
+      </aside>
+
+      <main className="main">
+        {selectedIds.length > 0 ? (
+          <header className="topbar selecting">
+            <button className="icon-btn" title="Clear selection" onClick={() => setSelection(new Set())}>
+              <Icon.Close />
+            </button>
+            <h1>{count(selectedIds.length, "selected", "selected")}</h1>
+            <span className="spacer" />
+            {page.name === "trash" ? (
+              <button className="bar-btn" onClick={() => setTrashed(selectedIds, false)}>
+                <Icon.Restore /> Restore
+              </button>
+            ) : (
+              <>
+                <button className="bar-btn" onClick={() => setFavorite(selectedIds, !items.filter((m) => selection.has(m.id)).every((m) => m.f))}>
+                  <Icon.Heart /> Favorite
+                </button>
+                <button className="bar-btn" onClick={() => addToAlbum(selectedIds)}>
+                  <Icon.Album /> Add to album
+                </button>
+                {page.name === "album" && (
+                  <button
+                    className="bar-btn"
+                    onClick={async () => {
+                      await api.removeFromAlbum(page.id, selectedIds).catch(fail);
+                      say(`${things(selectedIds.length)} removed from the album.`);
+                      afterChange();
+                    }}
+                  >
+                    <Icon.Remove /> Remove from album
+                  </button>
+                )}
+                <button className="bar-btn" onClick={() => playSlideshow(items.filter((m) => selection.has(m.id)), 0)}>
+                  <Icon.Slideshow /> Slideshow
+                </button>
+                <button className="bar-btn" onClick={() => setArchived(selectedIds, page.name !== "archive")}>
+                  {page.name === "archive" ? <Icon.Unarchive /> : <Icon.Archive />} {page.name === "archive" ? "Unarchive" : "Archive"}
+                </button>
+                <button className="bar-btn" onClick={() => setTrashed(selectedIds, true)}>
+                  <Icon.Trash /> Trash
+                </button>
+              </>
+            )}
+          </header>
+        ) : (
+          <header className="topbar">
+            {page.name === "album" && (
+              <button className="icon-btn" title="All albums" onClick={() => go({ name: "albums" })}>
+                <Icon.Back />
+              </button>
+            )}
+            <h1>{titles[page.name]}</h1>
+            {showingGrid && <span className="muted">{things(items.length)}</span>}
+            {page.name === "trash" && <span className="muted">Trash only hides photos in this app. The files stay on your laptop.</span>}
+            <span className="spacer" />
+            {page.name === "album" && album && (
+              <>
+                <button
+                  className="bar-btn"
+                  onClick={() =>
+                    setDialog(
+                      <TextDialog
+                        title="Rename album"
+                        label="Name"
+                        initial={album.name}
+                        confirmLabel="Save"
+                        onCancel={() => setDialog(null)}
+                        onSubmit={async (name) => {
+                          setDialog(null);
+                          await api.renameAlbum(album.id, name).catch(fail);
+                          setAlbums(await api.albums());
+                        }}
+                      />,
+                    )
+                  }
+                >
+                  <Icon.Edit /> Rename
+                </button>
+                <button
+                  className="bar-btn"
+                  onClick={() =>
+                    setDialog(
+                      <ConfirmDialog
+                        title={`Delete the album "${album.name}"?`}
+                        confirmLabel="Delete album"
+                        onCancel={() => setDialog(null)}
+                        onConfirm={async () => {
+                          setDialog(null);
+                          await api.deleteAlbum(album.id).catch(fail);
+                          setAlbums(await api.albums());
+                          go({ name: "albums" });
+                        }}
+                        body={<p>Only the album goes away. The photos in it stay in your library.</p>}
+                      />,
+                    )
+                  }
+                >
+                  <Icon.Trash /> Delete album
+                </button>
+              </>
+            )}
+            {showingGrid && page.name !== "trash" && (
+              <button className="bar-btn" onClick={() => playSlideshow(items, 0)}>
+                <Icon.Slideshow /> Slideshow
+              </button>
+            )}
+          </header>
+        )}
+        <div className="content">{body}</div>
+      </main>
+
+      {viewerIndex != null && items[viewerIndex] && (
+        <Viewer
+          items={items}
+          index={viewerIndex}
+          trashView={page.name === "trash"}
+          albums={albums}
+          onIndex={setViewerIndex}
+          onClose={() => setViewerIndex(null)}
+          onFavorite={setFavorite}
+          onArchive={setArchived}
+          onTrash={setTrashed}
+          onAddToAlbum={addToAlbum}
+          onSlideshow={(index) => playSlideshow(items, index)}
+          onError={fail}
+        />
+      )}
+      {slideshow && <Slideshow items={slideshow.items} startIndex={slideshow.start} onClose={() => setSlideshow(null)} />}
+      {dialog}
+      {toast && (
+        <div className="toast" key={toast.id}>
+          <span>{toast.text}</span>
+          {toast.undo && (
+            <button
+              className="link"
+              onClick={() => {
+                toast.undo!();
+                setToast(null);
+              }}
+            >
+              Undo
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

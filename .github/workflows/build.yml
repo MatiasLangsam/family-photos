@@ -1,0 +1,53 @@
+name: Build Windows installer
+
+# Every change on main is tested and turned into a Windows installer, which
+# is attached to the release on the repository's Releases page.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install screen dependencies
+        run: npm ci
+
+      - name: Test the engine (scan, catalog, import)
+        working-directory: src-tauri
+        run: cargo test -p photos-core
+
+      - name: Build the installer and publish it
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Family Photos v__VERSION__
+          releaseBody: |
+            Download the file ending in `-setup.exe` below and open it to install Family Photos.
+
+            Windows may show a blue "Windows protected your PC" box, because the app is not signed by a company. Choose "More info", then "Run anyway".
+          releaseDraft: false
+          prerelease: false

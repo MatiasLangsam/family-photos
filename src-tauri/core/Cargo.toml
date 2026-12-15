@@ -1,0 +1,22 @@
+[package]
+name = "photos-core"
+version = "0.1.0"
+edition = "2021"
+description = "Catalog, scanning, thumbnails and import for Family Photos. No UI code."
+
+[dependencies]
+anyhow = "1"
+blake3 = "1"
+chrono = "0.4"
+filetime = "0.2"
+image = "0.25"
+kamadak-exif = "0.6"
+rayon = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+walkdir = "2"
